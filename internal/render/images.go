@@ -13,12 +13,14 @@ import (
 	"sigs.k8s.io/yaml"
 )
 
-// Image is one unique image reference and the workloads that use it.
+// Image is one image and everything in the chart that runs it.
 type Image struct {
 	Ref    string   `json:"ref"`
 	UsedBy []string `json:"usedBy"`
 }
 
+// I only decode the handful of fields I need instead of pulling in the full
+// Kubernetes API types.
 type container struct {
 	Name  string `json:"name"`
 	Image string `json:"image"`
@@ -59,8 +61,8 @@ type list struct {
 	Items []any `json:"items"`
 }
 
-// Images extracts the deduplicated, sorted images from a multi-document
-// Kubernetes manifest.
+// Images reads a rendered manifest and returns each image once, sorted, so two
+// runs of the same chart print the same thing.
 func Images(manifest string) ([]Image, error) {
 	found := map[string][]string{}
 	r := utilyaml.NewYAMLReader(bufio.NewReader(strings.NewReader(manifest)))
@@ -86,6 +88,8 @@ func Images(manifest string) ([]Image, error) {
 	return images, nil
 }
 
+// collect adds one document's images to found. The pod spec sits at a different
+// depth for each kind, which is all the switch is about.
 func collect(doc []byte, found map[string][]string) error {
 	var obj object
 	if err := yaml.Unmarshal(doc, &obj); err != nil {
@@ -123,6 +127,7 @@ func collect(doc []byte, found map[string][]string) error {
 		}
 		return nil
 	default:
+		// Services, ConfigMaps and friends don't run anything.
 		return nil
 	}
 	if err != nil {

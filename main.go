@@ -1,5 +1,5 @@
-// Command chartaudit audits the supply-chain trust of the images a Helm chart
-// deploys.
+// chartaudit renders a Helm chart and tells you how much you can trust the
+// images in it: are they pinned, and is anything signed?
 package main
 
 import (
@@ -20,6 +20,8 @@ import (
 	"github.com/bitflicker64/chartaudit/internal/report"
 )
 
+// Separate codes so CI can tell "your chart failed the rules" apart from
+// "the tool itself couldn't run".
 const (
 	exitOK     = 0
 	exitPolicy = 1 // --fail-on matched
@@ -43,6 +45,8 @@ func main() {
 	os.Exit(run(ctx, os.Args[1:], os.Stdout, os.Stderr))
 }
 
+// version comes from the module info, so `go install ...@v0.1.0` reports the
+// right tag without any build flags.
 func version() string {
 	if info, ok := debug.ReadBuildInfo(); ok && info.Main.Version != "" && info.Main.Version != "(devel)" {
 		return info.Main.Version
@@ -50,17 +54,27 @@ func version() string {
 	return "v0.1.0-dev"
 }
 
-func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+// config is everything read from the command line.
+type config struct {
+	render      render.Options
+	format      string
+	policy      report.Policy
+	pin         bool
+	offline     bool
+	version     bool
+	timeout     time.Duration
+	concurrency int
+}
+
+func parseArgs(args []string, stderr io.Writer) (config, error) {
 	var (
-		o           render.Options
-		format      string
-		failOn      []string
-		pin         bool
-		offline     bool
-		showVersion bool
-		timeout     time.Duration
-		concurrency int
+		c      config
+		failOn []string
 	)
+	o := &c.render
+
+	// pflag instead of the standard library, so flags work after the chart path
+	// too, like they do with helm.
 	fs := pflag.NewFlagSet("chartaudit", pflag.ContinueOnError)
 	fs.SetOutput(stderr)
 	fs.StringArrayVarP(&o.Values.ValueFiles, "values", "f", nil, "values file (repeatable)")
@@ -74,63 +88,54 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	fs.StringVar(&o.KubeVersion, "kube-version", "v1.31.0", "Kubernetes version used for rendering")
 	fs.StringArrayVarP(&o.APIVersions, "api-versions", "a", nil, "extra API versions for .Capabilities (repeatable)")
 	fs.BoolVar(&o.IncludeTests, "include-tests", false, "also audit images of `helm test` hooks")
-	fs.StringVar(&format, "format", "table", "output format: table, json or markdown")
+	fs.StringVar(&c.format, "format", "table", "output format: table, json or markdown")
 	fs.StringSliceVar(&failOn, "fail-on", nil, "exit 1 on: unpinned, unsigned (comma separated)")
-	fs.BoolVar(&pin, "pin", false, "print digest-pinned references instead of the report")
-	fs.BoolVar(&offline, "offline", false, "render only, do not contact registries")
-	fs.DurationVar(&timeout, "timeout", time.Minute, "registry timeout per image")
-	fs.IntVar(&concurrency, "concurrency", 4, "images checked in parallel")
-	fs.BoolVar(&showVersion, "build-version", false, "print chartaudit's version")
+	fs.BoolVar(&c.pin, "pin", false, "print digest-pinned references instead of the report")
+	fs.BoolVar(&c.offline, "offline", false, "render only, do not contact registries")
+	fs.DurationVar(&c.timeout, "timeout", time.Minute, "registry timeout per image")
+	fs.IntVar(&c.concurrency, "concurrency", 4, "images checked in parallel")
+	fs.BoolVar(&c.version, "build-version", false, "print chartaudit's version")
 	fs.Usage = func() {
 		fmt.Fprint(stderr, usage)
 		fs.PrintDefaults()
 	}
 
-	fail := func(err error) int {
-		fmt.Fprintln(stderr, "error:", err)
-		return exitError
-	}
 	if err := fs.Parse(args); err != nil {
-		if errors.Is(err, pflag.ErrHelp) {
-			return exitOK
-		}
-		return fail(err)
+		return c, err
 	}
-	if showVersion {
-		fmt.Fprintln(stdout, version())
-		return exitOK
+	if c.version {
+		return c, nil
 	}
 	if fs.NArg() != 1 {
 		fs.Usage()
-		return exitError
+		return c, errors.New("expected exactly one chart")
 	}
 	o.Chart = fs.Arg(0)
 
+	// Catch bad flags now, before spending time on rendering and lookups.
 	policy, err := report.ParsePolicy(failOn)
 	if err != nil {
-		return fail(err)
+		return c, err
 	}
+	c.policy = policy
 	switch {
-	case format != "table" && format != "json" && format != "markdown":
-		return fail(fmt.Errorf("unknown format %q", format))
-	case offline && policy.Unsigned:
-		return fail(errors.New("--fail-on unsigned needs registry access, drop --offline"))
-	case concurrency < 1:
-		return fail(errors.New("--concurrency must be at least 1"))
+	case c.format != "table" && c.format != "json" && c.format != "markdown":
+		return c, fmt.Errorf("unknown format %q", c.format)
+	case c.offline && c.policy.Unsigned:
+		return c, errors.New("--fail-on unsigned needs registry access, drop --offline")
+	case c.concurrency < 1:
+		return c, errors.New("--concurrency must be at least 1")
 	}
+	return c, nil
+}
 
-	chart, err := render.Chart(o)
-	if err != nil {
-		return fail(err)
-	}
-	if len(chart.Images) == 0 {
-		fmt.Fprintln(stderr, "warning: the rendered chart has no container images")
-	}
-
+// audit looks up every image, a few at a time.
+func audit(ctx context.Context, c config, chart *render.Result) report.Report {
 	rep := report.Report{Chart: chart.Name, Version: chart.Version, Images: make([]report.Image, len(chart.Images))}
 	reg := registry.NewRemote("chartaudit/" + version())
+
 	var wg sync.WaitGroup
-	slots := make(chan struct{}, concurrency)
+	slots := make(chan struct{}, c.concurrency)
 	for i, img := range chart.Images {
 		wg.Add(1)
 		go func() {
@@ -139,27 +144,57 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			defer func() { <-slots }()
 
 			var res registry.Result
-			if offline {
+			if c.offline {
 				res = registry.Offline(img.Ref)
 			} else {
-				imgCtx, cancel := context.WithTimeout(ctx, timeout)
+				imgCtx, cancel := context.WithTimeout(ctx, c.timeout)
 				defer cancel()
 				res = registry.Inspect(imgCtx, reg, img.Ref)
 			}
+			// Each goroutine writes its own slot, so no lock and the order stays.
 			rep.Images[i] = report.Image{Result: res, UsedBy: img.UsedBy}
 		}()
 	}
 	wg.Wait()
+	return rep
+}
 
-	if pin {
+func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	fail := func(err error) int {
+		fmt.Fprintln(stderr, "error:", err)
+		return exitError
+	}
+
+	c, err := parseArgs(args, stderr)
+	switch {
+	case errors.Is(err, pflag.ErrHelp):
+		return exitOK
+	case err != nil:
+		return fail(err)
+	case c.version:
+		fmt.Fprintln(stdout, version())
+		return exitOK
+	}
+
+	chart, err := render.Chart(c.render)
+	if err != nil {
+		return fail(err)
+	}
+	if len(chart.Images) == 0 {
+		fmt.Fprintln(stderr, "warning: the rendered chart has no container images")
+	}
+	rep := audit(ctx, c, chart)
+
+	if c.pin {
 		for _, image := range report.Pins(stdout, rep) {
 			fmt.Fprintf(stderr, "warning: no digest for %s\n", image)
 		}
-	} else if err := report.Write(stdout, rep, format); err != nil {
+	} else if err := report.Write(stdout, rep, c.format); err != nil {
 		return fail(err)
 	}
 
-	violations := policy.Violations(rep)
+	// Violations go to stderr so stdout stays clean for json and --pin.
+	violations := c.policy.Violations(rep)
 	for _, v := range violations {
 		fmt.Fprintln(stderr, "policy:", v)
 	}

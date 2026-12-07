@@ -1,8 +1,8 @@
 # chartaudit
 
-chartaudit renders a Helm chart and tells you, for every image it would actually deploy, whether the image is pinned by digest and whether a signature, attestation or SBOM is published next to it.
+Point it at a Helm chart and it tells you which images would actually get deployed, whether they're pinned by digest, and whether anything is signed.
 
-What you install from a chart isn't what you reviewed unless the images are pinned and signed. A tag like `latest` can point somewhere else tomorrow, and reading `values.yaml` doesn't tell you which images end up in the cluster once your own values are applied. I wrote this to answer that for the charts I work on.
+I built it because reading a chart doesn't really tell you what you're installing. Images come from templates and whatever values you pass in, and a tag like `latest` can be a different image tomorrow. I wanted one command that shows me the final list and what's published next to each image.
 
 ## Install
 
@@ -10,7 +10,7 @@ What you install from a chart isn't what you reviewed unless the images are pinn
 go install github.com/bitflicker64/chartaudit@latest
 ```
 
-Or from a clone:
+Or clone it and build.
 
 ```bash
 go build -o chartaudit .
@@ -21,24 +21,28 @@ go build -o chartaudit .
 ```bash
 chartaudit ./path/to/chart
 chartaudit ./chart -f prod.yaml --set hubble.enabled=true
-chartaudit kepler --repo https://example.com/charts --version 1.2.3
-chartaudit oci://registry.example.com/charts/app --version 1.2.3
+chartaudit podinfo --repo https://stefanprodan.github.io/podinfo
+chartaudit oci://ghcr.io/stefanprodan/charts/podinfo
 ```
 
-It renders the chart the way `helm template` does, so no cluster is needed. Images come from `containers`, `initContainers` and `ephemeralContainers` in Pods, Deployments, StatefulSets, DaemonSets, ReplicaSets, Jobs and CronJobs, including install and upgrade hooks. `helm test` hooks are skipped unless you pass `--include-tests`. Charts with dependencies need `helm dependency build` first.
+It renders the chart like `helm template` does, so you don't need a cluster. If the chart has dependencies, run `helm dependency build` first.
 
-Registry access is anonymous unless you have already run `docker login`.
+It reads `containers`, `initContainers` and `ephemeralContainers` from anything that runs pods, including install and upgrade hooks. I skip `helm test` hooks because a normal install never runs them. Pass `--include-tests` if you want them.
 
-| Column | Meaning |
+You don't need to log in anywhere. If you've already done `docker login`, it uses that.
+
+### What the columns mean
+
+| Column | What it checks |
 |---|---|
-| PINNED | `digest`, `NO (tag)`, or `NO (latest)` for `latest` or no tag |
-| SIGNATURE | cosign `.sig` tag, sigstore bundle or cosign referrer, Notation signature |
-| ATTESTATION | cosign `.att` tag, referrers, or BuildKit attestations inside the image index |
+| PINNED | `digest`, `NO (tag)`, or `NO (latest)` for `latest` or no tag at all |
+| SIGNATURE | cosign `.sig` tag, sigstore bundle, cosign referrer or Notation signature |
+| ATTESTATION | cosign `.att` tag, referrers, or BuildKit provenance inside the image index |
 | SBOM | cosign `.sbom` tag, or an SPDX or CycloneDX attestation |
 
-Every column is `yes`, `no` or `unknown`. A lookup that fails (timeout, rate limit, access denied) is `unknown`, never `no`.
+The last three say `yes`, `no` or `unknown`. If a lookup fails because of a timeout, rate limit or access error, you get `unknown`. I didn't want a flaky registry to look like a real answer.
 
-`buildkit-unsigned` means `docker buildx` attached provenance to the image index. It describes how the image was built, but nothing signs it, so it doesn't count as a signature.
+If you see `buildkit-unsigned`, `docker buildx` attached some provenance to the image. That's nice to have, but nobody signed it, so I don't count it as a signature.
 
 ### Output formats
 
@@ -49,7 +53,7 @@ chartaudit ./chart --format markdown
 
 ### Pinning
 
-`--pin` prints each image with its current digest, ready to paste into your values:
+`--pin` prints every image with its current digest so you can paste it into your values.
 
 ```bash
 chartaudit ./chart --pin
@@ -61,15 +65,15 @@ chartaudit ./chart --pin
 chartaudit ./chart --fail-on unpinned,unsigned
 ```
 
-Exit codes: `0` passed, `1` a `--fail-on` rule matched, `2` bad usage or the chart did not render. An `unknown` signature fails `unsigned`, so a registry outage can't turn into a green build.
+It exits `0` when everything passes, `1` when a rule fails and `2` when it couldn't run at all. An `unknown` signature fails the `unsigned` rule, so a registry outage can't give you a green build.
 
-## Example output
+## What I found on real charts
 
-Real runs from 17 December 2026. Tags move, so your results may differ.
+I ran these on 17 December 2026. Tags move, so you might get something different.
 
 ### Apache HugeGraph
 
-The chart in [apache/hugegraph](https://github.com/apache/hugegraph/tree/master/helm/hugegraph) at commit `1f489d2`, with `-f values-rag.yaml --set hubble.enabled=true --set vermeer.enabled=true` (digest shortened here):
+This is the [distributed chart](https://github.com/apache/hugegraph/tree/master/helm/hugegraph) at commit `1f489d2`, run with `-f values-rag.yaml --set hubble.enabled=true --set vermeer.enabled=true`. I shortened the digest to fit.
 
 ```text
 IMAGE                          PINNED       SIGNATURE  ATTESTATION              SBOM
@@ -83,9 +87,9 @@ hugegraph/vermeer:latest       NO (latest)  no         yes (buildkit-unsigned)  
 6 images: 1 pinned by digest, 0 with a signature, 6 with an attestation
 ```
 
-I wrote the first version of this chart, so this is my own homework. Five of six images follow `latest`, and none has a signature or an SBOM.
+I wrote the first version of this chart, so this one's on me too. Five of the six images follow `latest`, and none of them has a signature or an SBOM.
 
-`--pin` on the default install:
+Here's `--pin` on the default install.
 
 ```text
 hugegraph/hubble:latest@sha256:1d0b0d60c70b34045aab851f5f21b2d3374f12a14e2c30ca790fb29bd08a0d4f
@@ -96,7 +100,7 @@ hugegraph/store:latest@sha256:3aae635a11453f8e9aef82024fa6d05c9b1baab9661e8081c3
 
 ### Kepler
 
-The chart in [sustainable-computing-io/kepler](https://github.com/sustainable-computing-io/kepler/tree/main/manifests/helm/kepler) at commit `bd8f3fb8`, first with defaults, then with `--set image.tag=v0.13.0`:
+The [Kepler chart](https://github.com/sustainable-computing-io/kepler/tree/main/manifests/helm/kepler) at commit `bd8f3fb8`. First line is the defaults, second is with `--set image.tag=v0.13.0`.
 
 ```text
 IMAGE                                            PINNED       SIGNATURE  ATTESTATION              SBOM
@@ -104,7 +108,7 @@ quay.io/sustainable_computing_io/kepler:latest   NO (latest)  no         yes (bu
 quay.io/sustainable_computing_io/kepler:v0.13.0  NO (tag)     no         yes (buildkit-unsigned)  no
 ```
 
-The default install follows `latest`. The `v0.13.0` release has BuildKit provenance but no signature.
+By default you get `latest`. The `v0.13.0` release has BuildKit provenance but no signature.
 
 ## GitHub Action
 
@@ -118,30 +122,28 @@ The default install follows `latest`. The `v0.13.0` release has BuildKit provena
     fail-on: unpinned
 ```
 
-The report is added to the job summary. The action builds chartaudit from source and sets up Go to do it. Other inputs: `set` and `args`, one entry per line.
+The report shows up in the job summary. It builds from source, so it sets up Go on the runner. You can also pass `set` and `args`, one per line.
 
-## Limitations
+## What it doesn't do yet
 
-- Presence only. chartaudit does not verify any signature or check who signed. A `yes` means something is published, not that you should trust it.
-- Images passed through environment variables, command arguments or custom resources (operators) are not found.
-- `lookup` returns nothing during rendering, the same as `helm template`.
-- Signatures are looked up for the digest the tag points to. A signature attached only to a per-platform manifest is missed.
-- BuildKit attestations are read from the first platform only.
-- Attestations kept outside the registry, such as in GitHub's attestation API, are not checked.
+- It doesn't verify anything. A `yes` means something is published. It says nothing about who signed it or whether you should trust it.
+- It misses images passed through env vars, command args or custom resources, so operator-managed images won't show up.
+- `lookup` returns nothing while rendering, same as `helm template`.
+- It checks signatures on the digest the tag points to. If someone only signed the per-platform manifests, it won't see that.
+- It reads BuildKit provenance from the first platform only.
+- It only looks in the registry, so attestations kept in GitHub's attestation API are missed.
 
-## Roadmap
+## Next
 
-- Keyless sigstore verification against an expected identity and issuer
-- SLSA provenance checks (builder and source repository)
-- OSV lookup for known vulnerabilities
+- Keyless sigstore verification against the identity and issuer you expect
+- SLSA provenance checks for builder and source repo
+- Looking up known vulnerabilities in OSV
 
-## Related tools
+## Other tools you should know
 
-- [frizbee](https://github.com/stacklok/frizbee) from Stacklok pins container images and GitHub Actions to digests in your files.
-- [Trivy](https://github.com/aquasecurity/trivy) scans images and charts for vulnerabilities and misconfigurations.
-- [cosign](https://github.com/sigstore/cosign) signs and verifies images. Use it when you need to check who signed.
+[frizbee](https://github.com/stacklok/frizbee) by Stacklok pins images and GitHub Actions to digests in your files. [Trivy](https://github.com/aquasecurity/trivy) scans for vulnerabilities and misconfigurations. [cosign](https://github.com/sigstore/cosign) is what you want when you need to verify who signed something.
 
-chartaudit works at the chart level: the images left after your values are applied, with pinning and signature and provenance presence in one report.
+chartaudit sits one level up. It looks at the whole chart after your values are applied and puts pinning, signatures and provenance in one table.
 
 ## License
 

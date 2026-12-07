@@ -1,5 +1,5 @@
-// Package render turns a Helm chart into the list of container images it
-// would deploy.
+// Package render answers one question: if I install this chart with these
+// values, which images end up running?
 package render
 
 import (
@@ -18,7 +18,7 @@ import (
 	"helm.sh/helm/v3/pkg/release"
 )
 
-// Options mirrors the parts of `helm template` that change what gets rendered.
+// Options are the `helm template` settings that can change the output.
 type Options struct {
 	Chart       string // local path, chart name (with Repo) or oci:// reference
 	Repo        string
@@ -28,18 +28,20 @@ type Options struct {
 	KubeVersion string
 	APIVersions []string
 	Values      values.Options
-	// IncludeTests keeps `helm test` hooks, which a normal install never runs.
+	// IncludeTests also counts `helm test` pods. Off by default, because a
+	// normal install never starts them.
 	IncludeTests bool
 }
 
-// Result is a rendered chart.
+// Result is what we got out of one chart.
 type Result struct {
 	Name    string
 	Version string
 	Images  []Image
 }
 
-// Chart renders the chart and extracts its images.
+// Chart renders the chart the way `helm template` would and picks out the
+// images. No cluster needed.
 func Chart(o Options) (*Result, error) {
 	settings := cli.New()
 	regClient, err := registry.NewClient(registry.ClientOptWriter(io.Discard))
@@ -47,6 +49,7 @@ func Chart(o Options) (*Result, error) {
 		return nil, err
 	}
 
+	// A client-only dry run is exactly what `helm template` does under the hood.
 	install := action.NewInstall(&action.Configuration{Log: func(string, ...any) {}})
 	install.SetRegistryClient(regClient)
 	install.DryRun = true
@@ -73,6 +76,8 @@ func Chart(o Options) (*Result, error) {
 	if err != nil {
 		return nil, fmt.Errorf("load chart: %w", err)
 	}
+	// Without the subcharts we'd quietly report fewer images than you'd really
+	// deploy, so stop here and say how to fix it.
 	if deps := ch.Metadata.Dependencies; deps != nil {
 		if err := action.CheckDependencies(ch, deps); err != nil {
 			return nil, fmt.Errorf("%w (run `helm dependency build %s`)", err, o.Chart)
@@ -90,6 +95,8 @@ func Chart(o Options) (*Result, error) {
 		return nil, errors.New("render chart: no release produced")
 	}
 
+	// Hooks come back separately from the main manifest. A migration Job in a
+	// pre-install hook pulls an image like anything else, so add them back.
 	manifests := []string{rel.Manifest}
 	for _, h := range rel.Hooks {
 		if !o.IncludeTests && isTestOnly(h) {
@@ -104,6 +111,8 @@ func Chart(o Options) (*Result, error) {
 	return &Result{Name: ch.Metadata.Name, Version: ch.Metadata.Version, Images: images}, nil
 }
 
+// isTestOnly is true for hooks that only run on `helm test`. A hook that is
+// both a test and, say, pre-install still counts.
 func isTestOnly(h *release.Hook) bool {
 	for _, e := range h.Events {
 		if e != release.HookTest {

@@ -1,4 +1,4 @@
-// Package report renders audit results and applies the --fail-on policy.
+// Package report prints the results and decides whether CI should fail.
 package report
 
 import (
@@ -11,28 +11,29 @@ import (
 	"github.com/bitflicker64/chartaudit/internal/registry"
 )
 
-// Disclaimer is printed with every human-readable report.
+// Disclaimer goes under every report, so nobody reads "yes" as "verified".
 const Disclaimer = "Signatures and attestations are checked for presence only. Signer identity is NOT verified."
 
-// Image is one audited image.
+// Image is one image's results plus who uses it.
 type Image struct {
 	registry.Result
 	UsedBy []string `json:"usedBy"`
 }
 
-// Report is the audit of one chart.
+// Report is one whole run.
 type Report struct {
 	Chart   string  `json:"chart"`
 	Version string  `json:"version"`
 	Images  []Image `json:"images"`
 }
 
-// Policy is a parsed --fail-on list.
+// Policy is what --fail-on asked for.
 type Policy struct {
 	Unpinned, Unsigned bool
 }
 
-// ParsePolicy accepts "unpinned" and "unsigned".
+// ParsePolicy rejects anything it doesn't know. A typo that silently passes CI
+// is the worst outcome here.
 func ParsePolicy(items []string) (Policy, error) {
 	var p Policy
 	for _, item := range items {
@@ -49,8 +50,8 @@ func ParsePolicy(items []string) (Policy, error) {
 	return p, nil
 }
 
-// Violations lists every broken rule. An unknown signature status fails the
-// unsigned rule, because a CI gate should not pass on an answer it never got.
+// Violations lists what broke. "unknown" also fails the unsigned rule: if we
+// couldn't check, the build shouldn't go green.
 func (p Policy) Violations(r Report) []string {
 	var out []string
 	for _, img := range r.Images {
@@ -68,7 +69,7 @@ func (p Policy) Violations(r Report) []string {
 	return out
 }
 
-// Write renders the report as table, json or markdown.
+// Write prints the report in the format you asked for.
 func Write(w io.Writer, r Report, format string) error {
 	switch format {
 	case "table":
@@ -162,8 +163,8 @@ func markdown(w io.Writer, r Report) error {
 	return err
 }
 
-// Pins writes one digest-pinned reference per image and returns the images
-// whose digest is unknown.
+// Pins prints one pinned reference per line and hands back the images it
+// couldn't pin.
 func Pins(w io.Writer, r Report) (missing []string) {
 	for _, img := range r.Images {
 		if ref := img.PinnedRef(); ref != "" {

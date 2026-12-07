@@ -14,7 +14,7 @@ inputs:
   set:
     description: key=value overrides, one per line
   fail-on:
-    description: Comma separated, any of unpinned, unsigned
+    description: Comma separated, any of unpinned and unsigned
   args:
     description: Extra chartaudit flags, one per line
 

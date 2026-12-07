@@ -6,6 +6,7 @@ import (
 	"testing"
 )
 
+// CI scripts depend on these codes, so pin them down.
 func TestExitCodes(t *testing.T) {
 	for _, tc := range []struct {
 		args []string

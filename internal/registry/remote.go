@@ -11,13 +11,14 @@ import (
 	"github.com/google/go-containerregistry/pkg/v1/remote"
 )
 
-// Remote talks to real registries. It uses the default keychain, so existing
-// `docker login` credentials apply and everything else is anonymous.
+// Remote is the real thing. If you've done `docker login` it uses that,
+// otherwise it goes in anonymously.
 type Remote struct {
 	opts []remote.Option
 }
 
-// NewRemote returns a Remote that retries rate limits and server errors.
+// NewRemote backs off and retries on rate limits and flaky 5xx responses.
+// Docker Hub throttles anonymous users pretty quickly.
 func NewRemote(userAgent string) *Remote {
 	return &Remote{opts: []remote.Option{
 		remote.WithAuthFromKeychain(authn.DefaultKeychain),

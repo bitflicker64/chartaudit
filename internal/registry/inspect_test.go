@@ -196,6 +196,8 @@ func TestInspectBuildkitAttestationIsNotASignature(t *testing.T) {
 	}
 }
 
+// This is the one I care about most. A blocked lookup must not read as
+// "unsigned", and definitely not as "signed".
 func TestInspectFailedLookupIsUnknownNotNo(t *testing.T) {
 	host := server(t, ".sig")
 	push(t, host+"/app:1", image(t))

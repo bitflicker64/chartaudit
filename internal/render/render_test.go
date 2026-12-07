@@ -7,6 +7,8 @@ import (
 	"helm.sh/helm/v3/pkg/cli/values"
 )
 
+// One of each kind we care about, plus a ConfigMap with an "image" key that
+// must not be picked up.
 const fixture = `
 apiVersion: v1
 kind: Pod
