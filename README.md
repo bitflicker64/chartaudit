@@ -100,15 +100,15 @@ hugegraph/store:latest@sha256:3aae635a11453f8e9aef82024fa6d05c9b1baab9661e8081c3
 
 ### Kepler
 
-The [Kepler chart](https://github.com/sustainable-computing-io/kepler/tree/main/manifests/helm/kepler) at commit `bd8f3fb8`. First line is the defaults, second is with `--set image.tag=v0.13.0`.
+The [Kepler chart](https://github.com/sustainable-computing-io/kepler/tree/main/manifests/helm/kepler). The dev chart defaults to `latest`, which is unsigned. The current release, v0.14.3, is signed.
 
 ```text
-IMAGE                                            PINNED       SIGNATURE  ATTESTATION              SBOM
-quay.io/sustainable_computing_io/kepler:latest   NO (latest)  no         yes (buildkit-unsigned)  no
-quay.io/sustainable_computing_io/kepler:v0.13.0  NO (tag)     no         yes (buildkit-unsigned)  no
+IMAGE                                            PINNED       SIGNATURE              ATTESTATION              SBOM
+quay.io/sustainable_computing_io/kepler:latest   NO (latest)  no                     yes (buildkit-unsigned)  no
+quay.io/sustainable_computing_io/kepler:v0.14.3  NO (tag)     yes (sigstore-bundle)  yes (buildkit-unsigned)  no
 ```
 
-By default you get `latest`. The `v0.13.0` release has BuildKit provenance but no signature.
+The dev chart ships `latest` by default, so out of the box you get an unsigned image. The released v0.14.3 picked up a sigstore signature in December 2026.
 
 ## GitHub Action
 
