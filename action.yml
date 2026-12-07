@@ -1,0 +1,48 @@
+name: chartaudit
+description: Check the images a Helm chart deploys for digest pins, signatures and attestations
+author: bitflicker64
+branding:
+  icon: shield
+  color: blue
+
+inputs:
+  chart:
+    description: Chart path, chart name (with `--repo` in args) or oci:// reference
+    required: true
+  values:
+    description: Values files, one per line
+  set:
+    description: key=value overrides, one per line
+  fail-on:
+    description: Comma separated, any of unpinned, unsigned
+  args:
+    description: Extra chartaudit flags, one per line
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-go@v7
+      with:
+        go-version-file: ${{ github.action_path }}/go.mod
+        cache: false
+    - name: Build chartaudit
+      shell: bash
+      working-directory: ${{ github.action_path }}
+      run: go build -trimpath -ldflags="-s -w" -o "$RUNNER_TEMP/chartaudit" .
+    - name: Audit chart
+      shell: bash
+      # Inputs go through the environment so they are never parsed as shell.
+      env:
+        CHART: ${{ inputs.chart }}
+        VALUES: ${{ inputs.values }}
+        SET: ${{ inputs.set }}
+        FAIL_ON: ${{ inputs.fail-on }}
+        ARGS: ${{ inputs.args }}
+      run: |
+        set -eo pipefail
+        flags=(--format markdown)
+        while IFS= read -r line; do if [ -n "$line" ]; then flags+=(--values "$line"); fi; done <<< "$VALUES"
+        while IFS= read -r line; do if [ -n "$line" ]; then flags+=(--set "$line"); fi; done <<< "$SET"
+        while IFS= read -r line; do if [ -n "$line" ]; then flags+=("$line"); fi; done <<< "$ARGS"
+        if [ -n "$FAIL_ON" ]; then flags+=(--fail-on "$FAIL_ON"); fi
+        "$RUNNER_TEMP/chartaudit" "${flags[@]}" "$CHART" | tee -a "$GITHUB_STEP_SUMMARY"

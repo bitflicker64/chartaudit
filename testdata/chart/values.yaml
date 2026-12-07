@@ -1,0 +1,5 @@
+image:
+  repository: example.test/app
+  tag: "1.0"
+worker:
+  enabled: false
